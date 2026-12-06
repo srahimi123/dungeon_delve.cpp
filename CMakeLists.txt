@@ -125,3 +125,24 @@ set_tests_properties(encounter_resolves loot_table_intact roster_survives_reallo
     PROPERTIES
         ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0:abort_on_error=0"
         TIMEOUT 60)
+
+
+# ---------------------------------------------------------------------------
+# Build Sprint 06: hand-written data structures.
+# These structures own their nodes and deliberately do not use STL containers.
+# ---------------------------------------------------------------------------
+add_library(dd_structures STATIC
+    src/structures/InventoryList.cpp
+    src/structures/ActionStack.cpp
+    src/structures/TurnQueue.cpp
+    src/structures/SkillTree.cpp)
+target_include_directories(dd_structures PUBLIC include)
+target_link_libraries(dd_structures PUBLIC dd_sanitize_flags)
+
+add_executable(structures_tests tests/structures/structures_tests.cpp)
+target_link_libraries(structures_tests PRIVATE dd_structures dd_sanitize_flags)
+add_test(NAME build06_structures COMMAND structures_tests)
+set_tests_properties(build06_structures PROPERTIES TIMEOUT 120)
+
+add_executable(structures_benchmark benchmarks/structures_benchmark.cpp)
+target_link_libraries(structures_benchmark PRIVATE dd_structures dd_sanitize_flags)

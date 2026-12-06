@@ -181,7 +181,7 @@ int loot_count()
 
 const char* roll_loot()
 {
-    int idx = dd_rand_range(0, LOOT_COUNT);
+    int idx = dd_rand_range(0, LOOT_COUNT - 1);
     return LOOT_TABLE[idx];
 }
 
@@ -235,10 +235,7 @@ int apply_damage_to_hero(Hero& h, int incoming)
 int resolve_attack_on_monster(Hero& attacker, Monster& target)
 {
     int raw_damage = compute_raw_damage(attacker.strength, 3, 6);
-    int after_armor = apply_armor(raw_damage, target.armor);
-
-    apply_damage_to_monster(target, after_armor);
-    return after_armor;
+    return apply_damage_to_monster(target, raw_damage);
 }
 
 /* Monster swings at the hero. Returns the damage that landed. */
@@ -435,8 +432,9 @@ int run_monster_round(Wave& wave, Hero& hero, int verbose,
 {
     int total = 0;
 
-    for (Wave::iterator it = wave.begin(); it != wave.end(); ++it) {
-        Monster* m = raw(*it);
+    // Index-based traversal remains valid if a summon grows and reallocates the wave.
+    for (size_t i = 0; i < wave.size(); ++i) {
+        Monster* m = raw(wave[i]);
 
         if (m->is_dead) continue;
         if (hero.hp <= 0) break;
