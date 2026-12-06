@@ -10,7 +10,6 @@
      - split this file up
      - the loot thing is weird sometimes, look at it
      - save files break if you rename a hero, don't rename heroes
-     - do NOT touch resolve_ability(), it took forever to get right
 
    -- B.R.
    =========================================================================== */
@@ -20,10 +19,92 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
+#include <iomanip>
+#include <iostream>
 #include <string>
 #include <utility>
 #include <vector>
+
+/* ---------------------------------------------------------------------------
+   Polymorphic descriptions and roster.
+   --------------------------------------------------------------------------- */
+
+void Hero::describe(std::ostream& out) const
+{
+    out << "  [Hero]     " << std::left << std::setw(13) << name
+        << hp << "/" << max_hp << " HP   combatant\n";
+}
+
+void Monster::describe(std::ostream& out) const
+{
+    out << "  [Monster]  " << std::left << std::setw(13) << name
+        << hp << "/" << max_hp << " HP   combatant, lootable\n";
+}
+
+void Merchant::describe(std::ostream& out) const
+{
+    out << "  [Merchant] " << std::left << std::setw(13) << name
+        << "--          lootable\n";
+}
+
+void describe_as(const Describable& item, std::ostream& out)
+{
+    item.describe(out);
+}
+
+int inspect_combatant(const Combatant& item)
+{
+    return item.hp;
+}
+
+const char* inspect_lootable(const Lootable& item)
+{
+    return item.loot_kind();
+}
+
+void Roster::describe_all(std::ostream& out) const
+{
+    out << "roster.describe_all()\n";
+    for (const Entity* entity : entities_)
+        entity->describe(out);
+}
+
+void print_roster_demo()
+{
+    HeroPtr ash = make_hero("Ash", 100, 10, 3);
+    MonsterPtr kobold = make_monster("Kobold", "kobold", 12, 4, 1, 6, make_bite_ability());
+    MerchantPtr yarrow = make_merchant("Old Yarrow", 400, 35);
+
+    Roster roster;
+    roster.add(*ash);
+    roster.add(*kobold);
+    roster.add(*yarrow);
+    roster.describe_all(std::cout);
+
+    const Describable* hero_entity = static_cast<const Describable*>(
+        static_cast<const Entity*>(ash.get()));
+    const Describable* hero_combatant = static_cast<const Describable*>(
+        static_cast<const Combatant*>(ash.get()));
+    const Describable* monster_entity = static_cast<const Describable*>(
+        static_cast<const Entity*>(kobold.get()));
+    const Describable* monster_combatant = static_cast<const Describable*>(
+        static_cast<const Combatant*>(kobold.get()));
+    const Describable* monster_lootable = static_cast<const Describable*>(
+        static_cast<const Lootable*>(kobold.get()));
+    const Describable* merchant_entity = static_cast<const Describable*>(
+        static_cast<const Entity*>(yarrow.get()));
+    const Describable* merchant_lootable = static_cast<const Describable*>(
+        static_cast<const Lootable*>(yarrow.get()));
+    const bool one_shared_base = hero_entity == hero_combatant
+        && monster_entity == monster_combatant
+        && monster_entity == monster_lootable
+        && merchant_entity == merchant_lootable;
+    std::cout << (one_shared_base
+        ? "  (one Describable subobject per entity, not two)\n"
+        : "  ERROR: duplicate Describable subobject\n");
+}
 
 /* ---------------------------------------------------------------------------
    RNG. Rolled our own so the numbers are the same on every machine, which
@@ -88,35 +169,12 @@ static int LOOT_VALUE[LOOT_COUNT] = {
 };
 
 /* ---------------------------------------------------------------------------
-   Ability tags.
-
-   Every ability in the game is an int. resolve_ability() switches on it.
-   Adding an ability means adding a tag here and a case in every switch that
-   looks at tags, and there are a few of those now.
-   --------------------------------------------------------------------------- */
-
-const char* ability_name(int tag)
-{
-    switch (tag) {
-        case ABIL_NONE:   return "Flail";
-        case ABIL_CLEAVE: return "Cleave";
-        case ABIL_BITE:   return "Bite";
-        case ABIL_MEND:   return "Mend";
-        case ABIL_HEX:    return "Hex";
-        case ABIL_SUMMON: return "Summon";
-        case ABIL_GUARD:  return "Guard";
-        case ABIL_RALLY:  return "Rally";
-    }
-    return "???";
-}
-
-/* ---------------------------------------------------------------------------
    Allocation helpers.
    --------------------------------------------------------------------------- */
 
 HeroPtr make_hero(const char* name, int hp, int strength, int armor)
 {
-    Hero* h = new Hero;
+   auto h = std::make_unique<Hero>();
     std::strncpy(h->name, name, 31);
     h->name[31] = '\0';
     h->hp       = hp;
@@ -127,14 +185,17 @@ HeroPtr make_hero(const char* name, int hp, int strength, int armor)
     h->xp       = 0;
     h->level    = 1;
     h->potions  = 2;
-    return HeroPtr{h};
+   return h;
 }
 
 MonsterPtr make_monster(const char* name, const char* species,
-                        int hp, int strength, int armor,
-                        int gold_drop, int ability_tag)
+                        int hp, int strength, int armor, int gold_drop,
+                        std::shared_ptr<const Ability> ability, int summon_budget)
 {
-    Monster* m = new Monster;
+    if (!ability)
+        throw std::invalid_argument("a monster must have an ability");
+
+    auto m = std::make_unique<Monster>();
     std::strncpy(m->name, name, 31);
     m->name[31] = '\0';
     std::strncpy(m->species, species, 23);
@@ -144,15 +205,16 @@ MonsterPtr make_monster(const char* name, const char* species,
     m->strength      = strength;
     m->armor         = armor;
     m->gold_drop     = gold_drop;
-    m->ability_tag   = ability_tag;
+    m->ability       = std::move(ability);
     m->is_dead       = 0;
-    m->summon_budget = (ability_tag == ABIL_SUMMON) ? 1 : 0;
-    return MonsterPtr{m};
+    m->summon_budget = summon_budget;
+    return m;
 }
+
 
 MerchantPtr make_merchant(const char* name, int gold, int markup)
 {
-    Merchant* mer = new Merchant;
+    auto mer = std::make_unique<Merchant>();
     std::strncpy(mer->name, name, 31);
     mer->name[31]       = '\0';
     mer->gold           = gold;
@@ -160,7 +222,7 @@ MerchantPtr make_merchant(const char* name, int gold, int markup)
     mer->stock_count    = 0;
     for (int i = 0; i < 8; i++)
         mer->stock_tags[i] = -1;
-    return MerchantPtr{mer};
+    return mer;
 }
 
 /* ---------------------------------------------------------------------------
@@ -187,11 +249,19 @@ const char* roll_loot()
 
 int loot_value_of(const char* loot_name)
 {
-    for (int i = 0; i < LOOT_COUNT; i++) {
-        if (std::strcmp(LOOT_TABLE[i], loot_name) == 0)
-            return LOOT_VALUE[i];
-    }
-    return 0;
+    if (loot_name == nullptr) return 0;
+
+    // Build the lookup index once while leaving the content team's raw arrays
+    // exactly as they are. Subsequent name lookups use std::map::find.
+    static const std::map<std::string, int> loot_index = [] {
+        std::map<std::string, int> index;
+        for (int i = 0; i < LOOT_COUNT; ++i)
+            index.emplace(LOOT_TABLE[i], LOOT_VALUE[i]);
+        return index;
+    }();
+
+    const auto found = loot_index.find(loot_name);
+    return found == loot_index.end() ? 0 : found->second;
 }
 
 /* ---------------------------------------------------------------------------
@@ -242,118 +312,27 @@ int resolve_attack_on_monster(Hero& attacker, Monster& target)
 int resolve_attack_on_hero(Monster& attacker, Hero& target)
 {
     int raw_damage = compute_raw_damage(attacker.strength, 2, 6);
-    int after_armor = apply_armor(raw_damage, target.armor);
-
-    apply_damage_to_hero(target, after_armor);
-    return after_armor;
+    int final_damage = apply_damage_to_hero(target, raw_damage);
+    return final_damage;
 }
 
 /* ---------------------------------------------------------------------------
-   resolve_ability()
-
-   Do not touch this. It took forever to get right.
+   Polymorphic ability resolution. Failures are wrapped here so callers can
+   add encounter context without losing the original exception.
    --------------------------------------------------------------------------- */
 
-int resolve_ability(int tag, Monster& self, Hero& hero,
+int resolve_ability(const Ability& ability, Monster& self, Hero& hero,
                     Wave& wave, int verbose)
 {
-    int amount = 0;
-
-    switch (tag) {
-
-        case ABIL_NONE:
-            amount = resolve_attack_on_hero(self, hero);
-            if (verbose)
-                std::printf("  %s flails .................. %d damage\n",
-                            self.name, amount);
-            break;
-
-        case ABIL_CLEAVE:
-            amount = resolve_attack_on_hero(self, hero);
-            amount = amount + (amount / 2);
-            apply_damage_to_hero(hero, amount / 2);
-            if (verbose)
-                std::printf("  %s cleaves ................. %d damage\n",
-                            self.name, amount);
-            break;
-
-        case ABIL_BITE:
-            amount = resolve_attack_on_hero(self, hero);
-            if (dd_rand_range(1, 100) > 70) {
-                apply_damage_to_hero(hero, 2);
-                amount += 2;
-                if (verbose)
-                    std::printf("  %s bites deep ............. %d damage\n",
-                                self.name, amount);
-            } else {
-                if (verbose)
-                    std::printf("  %s bites ................... %d damage\n",
-                                self.name, amount);
-            }
-            break;
-
-        case ABIL_MEND:
-            amount = roll_dice(2, 4);
-            self.hp += amount;
-            if (self.hp > self.max_hp) self.hp = self.max_hp;
-            if (verbose)
-                std::printf("  %s mends ................... +%d HP\n",
-                            self.name, amount);
-            break;
-
-        case ABIL_HEX:
-            amount = roll_dice(1, 4);
-            hero.strength -= amount;
-            if (hero.strength < 1) hero.strength = 1;
-            if (verbose)
-                std::printf("  %s hexes ................... -%d STR\n",
-                            self.name, amount);
-            break;
-
-        case ABIL_SUMMON:
-            if (self.summon_budget > 0) {
-                self.summon_budget--;
-                MonsterPtr pup = make_monster("Whelp", "whelp", 6, 2, 0, 3, ABIL_NONE);
-                wave.push_back(std::move(pup));
-                amount = 1;
-                if (verbose)
-                    std::printf("  %s summons a Whelp!\n", self.name);
-            } else {
-                amount = resolve_attack_on_hero(self, hero);
-                if (verbose)
-                    std::printf("  %s is out of whelps ....... %d damage\n",
-                                self.name, amount);
-            }
-            break;
-
-        case ABIL_GUARD:
-            self.armor += 2;
-            amount = 2;
-            if (verbose)
-                std::printf("  %s guards .................. +2 armor\n",
-                            self.name);
-            break;
-
-        case ABIL_RALLY:
-            for (size_t i = 0; i < wave.size(); i++) {
-                if (!wave[i]->is_dead && raw(wave[i]) != &self)
-                    wave[i]->strength += 1;
-            }
-            amount = 1;
-            if (verbose)
-                std::printf("  %s rallies the pack ........ +1 STR each\n",
-                            self.name);
-            break;
-
-        default:
-            amount = resolve_attack_on_hero(self, hero);
-            if (verbose)
-                std::printf("  %s does something ......... %d damage\n",
-                            self.name, amount);
-            break;
+    try {
+        return ability.apply(self, hero, wave, verbose);
+    } catch (const std::exception&) {
+        std::throw_with_nested(AbilityResolutionError(
+            std::string("ability '") + ability.describe() + "' failed for " + self.name));
+    } catch (...) {
+        std::throw_with_nested(AbilityResolutionError(
+            std::string("ability '") + ability.describe() + "' failed for " + self.name));
     }
-
-    return amount;
 }
 
 /* ---------------------------------------------------------------------------
@@ -362,35 +341,33 @@ int resolve_ability(int tag, Monster& self, Hero& hero,
 
 Monster* find_in_bestiary(Bestiary& bestiary, const char* species)
 {
-    for (size_t i = 0; i < bestiary.size(); i++) {
-        if (std::strcmp(bestiary[i]->species, species) == 0)
-            return raw(bestiary[i]);
-    }
-    return nullptr;
+    if (species == nullptr) return nullptr;
+    auto it = bestiary.find(species);
+    return it == bestiary.end() ? nullptr : raw(it->second);
 }
 
 int count_species_in_bestiary(Bestiary& bestiary, const char* species)
 {
-    int n = 0;
-    for (size_t i = 0; i < bestiary.size(); i++) {
-        if (std::strcmp(bestiary[i]->species, species) == 0)
-            n++;
-    }
-    return n;
+    if (species == nullptr) return 0;
+    return bestiary.find(species) == bestiary.end() ? 0 : 1;
 }
 
 Bestiary build_bestiary()
 {
     Bestiary b;
-    b.push_back(make_monster("Kobold",      "kobold",    12,  4, 1,  6, ABIL_BITE));
-    b.push_back(make_monster("Goblin",      "goblin",    10,  3, 0,  5, ABIL_NONE));
-    b.push_back(make_monster("Cave Bat",    "bat",        5,  2, 0,  1, ABIL_BITE));
-    b.push_back(make_monster("Hex Adept",   "adept",     14,  3, 1, 11, ABIL_HEX));
-    b.push_back(make_monster("Bone Priest", "priest",    16,  4, 2, 14, ABIL_MEND));
-    b.push_back(make_monster("Warg",        "warg",      18,  6, 1, 10, ABIL_CLEAVE));
-    b.push_back(make_monster("Brood Mother","brood",     22,  5, 2, 18, ABIL_SUMMON));
-    b.push_back(make_monster("Shield Ogre", "ogre",      26,  7, 3, 21, ABIL_GUARD));
-    b.push_back(make_monster("Pack Leader", "packleader",20,  5, 1, 16, ABIL_RALLY));
+    auto add = [&b](MonsterPtr monster) {
+        b.emplace(monster->species, std::move(monster));
+    };
+    add(make_monster("Kobold",      "kobold",    12,  4, 1,  6, make_bite_ability()));
+    add(make_monster("Goblin",      "goblin",    10,  3, 0,  5, make_flail_ability()));
+    add(make_monster("Cave Bat",    "bat",        5,  2, 0,  1, make_bite_ability()));
+    add(make_monster("Hex Adept",   "adept",     14,  3, 1, 11, make_hex_ability()));
+    add(make_monster("Bone Priest", "priest",    16,  4, 2, 14, make_mend_ability()));
+    add(make_monster("Warg",        "warg",      18,  6, 1, 10, make_cleave_ability()));
+    add(make_monster("Brood Mother","brood",     22,  5, 2, 18, make_summon_ability(), 1));
+    add(make_monster("Shield Ogre", "ogre",      26,  7, 3, 21, make_guard_ability()));
+    add(make_monster("Pack Leader", "packleader",20,  5, 1, 16, make_rally_ability()));
+    add(make_monster("Shatter Knight", "shatter", 24, 6, 2, 22, make_shatter_ability()));
     return b;
 }
 
@@ -401,7 +378,7 @@ MonsterPtr spawn_from_bestiary(Bestiary& bestiary, const char* species)
 
     return make_monster(proto->name, proto->species, proto->max_hp,
                         proto->strength, proto->armor, proto->gold_drop,
-                        proto->ability_tag);
+                        proto->ability, proto->summon_budget);
 }
 
 /* ---------------------------------------------------------------------------
@@ -425,6 +402,21 @@ int living_in_wave(Wave& wave)
     return n;
 }
 
+/* The outer layer handles a failure after resolve_ability has wrapped it.
+   Keeping this outside the loop leaves the dispatch path as one virtual call. */
+static int resolve_ability_safely(const Ability& ability, Monster& self,
+                                  Hero& hero, Wave& wave, int verbose) noexcept
+{
+    try {
+        return resolve_ability(ability, self, hero, wave, verbose);
+    } catch (const AbilityResolutionError& error) {
+        if (verbose)
+            std::printf("  %s's %s failed: %s\n", self.name,
+                        ability.describe(), error.what());
+        return 0;
+    }
+}
+
 /* Every living monster in the wave takes its turn against the hero.
    Returns the total damage the wave dealt this round. */
 int run_monster_round(Wave& wave, Hero& hero, int verbose,
@@ -432,8 +424,12 @@ int run_monster_round(Wave& wave, Hero& hero, int verbose,
 {
     int total = 0;
 
+<<<<<<< HEAD
     // Index-based traversal remains valid if a summon grows and reallocates the wave.
     for (size_t i = 0; i < wave.size(); ++i) {
+=======
+    for (size_t i = 0; i < wave.size(); i++) {
+>>>>>>> origin/main
         Monster* m = raw(wave[i]);
 
         if (m->is_dead) continue;
@@ -442,7 +438,7 @@ int run_monster_round(Wave& wave, Hero& hero, int verbose,
         if (acted_names != nullptr)
             acted_names->push_back(std::string(m->name));
 
-        total += resolve_ability(m->ability_tag, *m, hero, wave, verbose);
+        total += resolve_ability_safely(*m->ability, *m, hero, wave, verbose);
     }
 
     return total;
@@ -452,17 +448,22 @@ int run_monster_round(Wave& wave, Hero& hero, int verbose,
 int run_hero_round(Wave& wave, Hero& hero, int verbose)
 {
     for (size_t i = 0; i < wave.size(); i++) {
-        if (wave[i]->is_dead) continue;
+        Monster* m = raw(wave[i]);
 
-        int dealt = resolve_attack_on_monster(hero, *raw(wave[i]));
+        if (m->is_dead) continue;
+
+        int dealt = resolve_attack_on_monster(hero, *m);
+
         if (verbose) {
             std::printf("  %s strikes %s ........... %d damage\n",
-                        hero.name, wave[i]->name, dealt);
-            if (wave[i]->is_dead)
-                std::printf("  %s falls.\n", wave[i]->name);
+                        hero.name, m->name, dealt);
+            if (m->is_dead)
+                std::printf("  %s falls.\n", m->name);
         }
+
         return dealt;
     }
+
     return 0;
 }
 
@@ -610,10 +611,10 @@ HeroPtr load_hero(const char* path)
     FILE* f = std::fopen(path, "r");
     if (f == nullptr) return HeroPtr{};
 
-    Hero* h = new Hero;
+   auto h = std::make_unique<Hero>();
     char line[64];
 
-    if (std::fgets(line, 64, f) == nullptr) { std::fclose(f); delete h; return HeroPtr{}; }
+   if (std::fgets(line, 64, f) == nullptr) { std::fclose(f); return HeroPtr{}; }
     size_t n = std::strlen(line);
     if (n > 0 && line[n - 1] == '\n') line[n - 1] = '\0';
     std::strncpy(h->name, line, 31);
@@ -629,7 +630,7 @@ HeroPtr load_hero(const char* path)
     std::fscanf(f, "%d", &h->potions);
 
     std::fclose(f);
-    return HeroPtr{h};
+    return h;
 }
 
 /* ---------------------------------------------------------------------------
@@ -664,19 +665,20 @@ void print_wave(Wave& wave)
                     wave[i]->name, wave[i]->species,
                     wave[i]->hp, wave[i]->max_hp,
                     wave[i]->strength, wave[i]->armor,
-                    ability_name(wave[i]->ability_tag));
+                    wave[i]->ability->describe());
     }
 }
 
 void print_bestiary(Bestiary& bestiary)
 {
     std::printf("\nBestiary (%d entries):\n", (int)bestiary.size());
-    for (size_t i = 0; i < bestiary.size(); i++) {
+    for (const auto& entry : bestiary) {
+        const Monster& monster = *entry.second;
         std::printf("  %-14s %-11s %3d HP  str %-2d  armor %-2d  gold %-3d  %s\n",
-                    bestiary[i]->name, bestiary[i]->species,
-                    bestiary[i]->max_hp, bestiary[i]->strength,
-                    bestiary[i]->armor, bestiary[i]->gold_drop,
-                    ability_name(bestiary[i]->ability_tag));
+                    monster.name, monster.species,
+                    monster.max_hp, monster.strength,
+                    monster.armor, monster.gold_drop,
+                    monster.ability->describe());
     }
 }
 
@@ -807,6 +809,7 @@ int main(int argc, char** argv)
 
     dd_seed(seed);
 
+    print_roster_demo();
     int cleared = run_campaign(verbose);
 
     std::printf("\nstages cleared: %d / 6\n", cleared);

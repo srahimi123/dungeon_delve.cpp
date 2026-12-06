@@ -73,12 +73,12 @@ endif()
 # Yes, compiling the same source file two different ways is an odd thing to
 # find in a codebase. Make a note of it for TRIAGE.md.
 # ---------------------------------------------------------------------------
-add_library(dd_engine STATIC src/dungeon_delve.cpp)
+add_library(dd_engine STATIC src/dungeon_delve.cpp src/abilities.cpp)
 target_include_directories(dd_engine PUBLIC include)
 target_compile_definitions(dd_engine PRIVATE DD_NO_MAIN)
 target_link_libraries(dd_engine PUBLIC dd_sanitize_flags)
 
-add_executable(dungeon_delve src/dungeon_delve.cpp)
+add_executable(dungeon_delve src/dungeon_delve.cpp src/abilities.cpp)
 target_include_directories(dungeon_delve PRIVATE include)
 target_link_libraries(dungeon_delve PRIVATE dd_sanitize_flags)
 
@@ -91,6 +91,19 @@ target_link_libraries(dungeon_delve PRIVATE dd_sanitize_flags)
 # ---------------------------------------------------------------------------
 add_executable(ownership_audit labs/week01_ownership_audit/ownership_audit.cpp)
 target_link_libraries(ownership_audit PRIVATE dd_sanitize_flags)
+add_executable(prediction_table prediction_table.cpp)
+target_link_libraries(prediction_table PRIVATE dd_sanitize_flags)
+
+# Week-specific concept labs are standalone targets. Add each lab that is
+# present without changing the engine's Build 4 source list.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+file(GLOB DD_LAB_DIRS RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/labs
+     ${CMAKE_CURRENT_SOURCE_DIR}/labs/*)
+foreach(dd_lab ${DD_LAB_DIRS})
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/labs/${dd_lab}/CMakeLists.txt)
+        add_subdirectory(labs/${dd_lab})
+    endif()
+endforeach()
 
 # ---------------------------------------------------------------------------
 # Tests.
@@ -126,7 +139,6 @@ set_tests_properties(encounter_resolves loot_table_intact roster_survives_reallo
         ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0:abort_on_error=0"
         TIMEOUT 60)
 
-
 # ---------------------------------------------------------------------------
 # Build Sprint 06: hand-written data structures.
 # These structures own their nodes and deliberately do not use STL containers.
@@ -146,3 +158,8 @@ set_tests_properties(build06_structures PROPERTIES TIMEOUT 120)
 
 add_executable(structures_benchmark benchmarks/structures_benchmark.cpp)
 target_link_libraries(structures_benchmark PRIVATE dd_structures dd_sanitize_flags)
+
+# Build 5 data-layer acceptance checks.
+add_executable(build05_data_layer tests/build05_data_layer.cpp)
+target_link_libraries(build05_data_layer PRIVATE dd_engine dd_sanitize_flags)
+add_test(NAME build05_data_layer COMMAND build05_data_layer)
